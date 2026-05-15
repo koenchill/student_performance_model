@@ -1,0 +1,94 @@
+name: AWS ECR EC2 Dry Run
+
+on:
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: student-performance-model
+  APP_PORT: ${{ secrets.APP_PORT || '8080' }}
+  DEPLOY_ENABLED: ${{ secrets.DEPLOY_ENABLED || 'false' }}
+
+jobs:
+  aws-dry-run:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t $IMAGE_NAME:latest .
+
+      - name: Run container health check
+        run: |
+          docker run -d --name student-app -p 8080:8080 $IMAGE_NAME:latest
+          sleep 10
+          curl --fail http://localhost:8080/health
+          docker logs student-app
+          docker stop student-app
+          docker rm student-app
+
+      - name: Validate AWS secret variables
+        run: |
+          echo "DEPLOY_ENABLED=$DEPLOY_ENABLED"
+
+          missing=0
+
+          check_secret () {
+            local name="$1"
+            local value="$2"
+
+            if [ -z "$value" ]; then
+              echo "::warning::$name is not set"
+              missing=1
+            else
+              echo "$name is set"
+            fi
+          }
+
+          check_secret "AWS_ACCESS_KEY_ID" "${{ secrets.AWS_ACCESS_KEY_ID }}"
+          check_secret "AWS_SECRET_ACCESS_KEY" "${{ secrets.AWS_SECRET_ACCESS_KEY }}"
+          check_secret "AWS_REGION" "${{ secrets.AWS_REGION }}"
+          check_secret "AWS_ACCOUNT_ID" "${{ secrets.AWS_ACCOUNT_ID }}"
+          check_secret "ECR_REPOSITORY_NAME" "${{ secrets.ECR_REPOSITORY_NAME }}"
+          check_secret "EC2_HOST" "${{ secrets.EC2_HOST }}"
+          check_secret "EC2_USERNAME" "${{ secrets.EC2_USERNAME }}"
+          check_secret "EC2_SSH_PRIVATE_KEY" "${{ secrets.EC2_SSH_PRIVATE_KEY }}"
+          check_secret "APP_PORT" "${{ secrets.APP_PORT }}"
+
+          if [ "$DEPLOY_ENABLED" = "true" ] && [ "$missing" -eq 1 ]; then
+            echo "Deployment is enabled, but one or more required secrets are missing."
+            exit 1
+          fi
+
+          echo "AWS dry run validation complete."
+
+      - name: Print ECR and EC2 deployment commands
+        run: |
+          AWS_REGION="${{ secrets.AWS_REGION }}"
+          AWS_ACCOUNT_ID="${{ secrets.AWS_ACCOUNT_ID }}"
+          ECR_REPOSITORY_NAME="${{ secrets.ECR_REPOSITORY_NAME }}"
+          EC2_USERNAME="${{ secrets.EC2_USERNAME }}"
+          EC2_HOST="${{ secrets.EC2_HOST }}"
+          APP_PORT="${{ secrets.APP_PORT }}"
+
+          echo "Cost safe dry run. No AWS resources will be changed."
+          echo ""
+          echo "Deployment commands prepared:"
+          echo ""
+          echo "aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          echo "docker tag $IMAGE_NAME:latest $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY_NAME:latest"
+          echo "docker push $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY_NAME:latest"
+          echo "ssh $EC2_USERNAME@$EC2_HOST"
+          echo "docker pull $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY_NAME:latest"
+          echo "docker stop student-app || true"
+          echo "docker rm student-app || true"
+          echo "docker run -d --name student-app -p $APP_PORT:$APP_PORT $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY_NAME:latest"
+
+      - name: Confirm cost safe mode
+        run: |
+          if [ "$DEPLOY_ENABLED" = "true" ]; then
+            echo "Real deployment flag is enabled. Add live deployment steps only when ready."
+          else
+            echo "DEPLOY_ENABLED=false. ECR push and EC2 deployment skipped."
+          fi
